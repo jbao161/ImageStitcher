@@ -7,6 +7,8 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace ImageStitcher
@@ -34,6 +36,8 @@ namespace ImageStitcher
         public string sourcepath = "";
         public string tmpimgpath = "";
         public string editimgpath = "";
+        private Panel imageMagickOverlay;
+        private Label imageMagickOverlayLabel;
 
         public void Load_img(String img_path, int panelnum)
         {
@@ -379,8 +383,42 @@ namespace ImageStitcher
             {
             }
         }
+        private void ShowImageMagickOverlay()
+        {
+            if (imageMagickOverlay == null)
+            {
+                imageMagickOverlay = new Panel
+                {
+                    BackColor = Color.FromArgb(180, Color.Black),
+                    Visible = false
+                };
 
-        private void button_pixelate_Click(object sender, EventArgs e)
+                imageMagickOverlayLabel = new Label
+                {
+                    Text = "Pixelating image…",
+                    ForeColor = Color.White,
+                    BackColor = Color.Transparent,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Dock = DockStyle.Fill,
+                    Font = new Font("Segoe UI", 12, FontStyle.Bold)
+                };
+
+                imageMagickOverlay.Controls.Add(imageMagickOverlayLabel);
+                pictureBox1.Controls.Add(imageMagickOverlay);
+            }
+
+            imageMagickOverlay.Bounds = pictureBox1.ClientRectangle;
+            imageMagickOverlay.BringToFront();
+            imageMagickOverlay.Visible = true;
+            imageMagickOverlayLabel.Text = "Pixelating image…";
+        }
+
+        private void HideImageMagickOverlay()
+        {
+            if (imageMagickOverlay != null)
+                imageMagickOverlay.Visible = false;
+        }
+        private async void button_pixelate_Click(object sender, EventArgs e)
         {
             try
             {
@@ -424,10 +462,8 @@ namespace ImageStitcher
 
                 string cropAreaWidth = ((int)bitmapRect.Width).ToString();
                 string cropAreaHeight = ((int)bitmapRect.Height).ToString();
-                string  cropAreaLeft = ((int)bitmapRect.Left).ToString();
+                string cropAreaLeft = ((int)bitmapRect.Left).ToString();
                 string cropAreaTop = ((int)bitmapRect.Top).ToString();
-
-                string outputvisibility = "/C ";
 
                 string tmpgifname = DateTime.Now.ToString("yyyy_MM_dd_HHmmssfff") + " tmpPix" + ext;
                 var tmpgifpath = mainForm.tmpAppDataPath + tmpgifname;
@@ -435,8 +471,6 @@ namespace ImageStitcher
                 var tmpPathPixAreaTarget = mainForm.tmpAppDataPath + DateTime.Now.ToString("yyyy_MM_dd_HHmmssfff") + " tmpPix1" + ext;
                 var tmpPathPixAreaBackground = mainForm.tmpAppDataPath + DateTime.Now.ToString("yyyy_MM_dd_HHmmssfff") + " tmpPix2" + ext;
                 string cropgifcommand = "";
-
-
 
                 cropgifcommand = $"magick ^ " +
                     $"\"{currentimagepath}\"  ^" +
@@ -464,49 +498,114 @@ namespace ImageStitcher
 
                     Directory.CreateDirectory(tempDir);
 
+                    button_pixelate.Enabled = false;
+                    ShowImageMagickOverlay();
+
                     try
                     {
+                        // Capture values on the UI thread before starting background work.
+                        string inputPath = currentimagepath;
+                        string outputPath = tmpgifpath;
+                        int x = left;
+                        int y = top;
+   
+
+                        string delayOutput = RunMagickForOutput(
+    Quote(currentimagepath) + " -format \"%T\\n\" info:");
+
+                        int[] frameDelays = delayOutput
+                            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                            .Select(s => int.Parse(s.Trim(), CultureInfo.InvariantCulture))
+                            .ToArray();
+
+                        double pixelLevel = double.TryParse(
+                        textBox_pixelateLevel.Text,
+                        NumberStyles.Float,
+                        CultureInfo.CurrentCulture,
+                        out double parsedLevel)
+                            ? parsedLevel
+                            : proportionalpixlevel;
+
+                        pixelLevel = Math.Max(1, pixelLevel);
+
+                        resize = (100.0 / pixelLevel).ToString(
+                            "0.##",
+                            CultureInfo.InvariantCulture);
+                                                                                            
                         string framePattern = Path.Combine(tempDir, "frame-%04d.png");
+                        await Task.Run(() =>
+                            {
+                            RunMagick(
+                                Quote(currentimagepath) + " -coalesce " + Quote(framePattern));
 
-                        RunMagick(
-                            Quote(currentimagepath) + " -coalesce " + Quote(framePattern));
+                            string[] frames = Directory.GetFiles(tempDir, "frame-*.png")
+                                                        .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                                                        .ToArray();
 
-                        string[] frames = Directory.GetFiles(tempDir, "frame-*.png")
-                                                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-                                                    .ToArray();
+                            if (frames.Length == 0)
+                                throw new InvalidOperationException("ImageMagick did not extract any GIF frames.");
 
-                        if (frames.Length == 0)
-                            throw new InvalidOperationException("ImageMagick did not extract any GIF frames.");
+                            var processedFrames = new List<string>();
 
-                        var processedFrames = new List<string>();
+                            foreach (string frame in frames)
+                            {
+                                string outputFrame = Path.Combine(
+                                    tempDir,
+                                    "pixelated-" + Path.GetFileName(frame));
 
-                        foreach (string frame in frames)
-                        {
-                            string outputFrame = Path.Combine(
-                                tempDir,
-                                "pixelated-" + Path.GetFileName(frame));
+                                    string args =
+                                    Quote(frame) +
+                                    " ( " + Quote(frame) +
+                                    " -crop " + width + "x" + height + "+" + x + "+" + y +
+                                    " +repage -filter point -resize " + resize + "%" +
+                                    " -filter point -resize " + width + "x" + height + "!" +
+                                    " ) -geometry +" + x + "+" + y +
+                                    " -compose over -composite " + Quote(outputFrame);
 
-                            string args =
-                                Quote(frame) +
-                                " ( " + Quote(frame) +
-                                " -crop " + width + "x" + height + "+" + left + "+" + top +
-                                " +repage -filter point -resize 4%" +
-                                " -filter point -resize " + width + "x" + height + "!" +
-                                " ) -geometry +" + left + "+" + top +
-                                " -compose over -composite " + Quote(outputFrame);
+                                    RunMagick(args);
+                                processedFrames.Add(outputFrame);
+                            }
+                            if (frameDelays.Length != processedFrames.Count)
+                                throw new InvalidOperationException("Could not match GIF frame delays to processed frames.");
 
-                            RunMagick(args);
-                            processedFrames.Add(outputFrame);
-                        }
+                            var rebuildArgs = new StringBuilder();
 
-                        // Rebuild at 100 ms per frame, as in the test script.
-                        RunMagick(
-                            "-delay 10 " +
-                            string.Join(" ", processedFrames.Select(Quote)) +
-                            " -loop 0 " + Quote(tmpgifpath));
+                            for (int i = 0; i < processedFrames.Count; i++)
+                            {
+                                // GIF delays are in centiseconds. Preserve the source delay,
+                                // using 1 centisecond if the source delay is zero.
+                                int delay = Math.Max(1, frameDelays[i]);
+
+                                rebuildArgs.Append("-delay ")
+                                           .Append(delay.ToString(CultureInfo.InvariantCulture))
+                                           .Append(' ')
+                                           .Append(Quote(processedFrames[i]))
+                                           .Append(' ');
+                            }
+
+                            rebuildArgs.Append("-loop 0 ")
+                                       .Append(Quote(tmpgifpath));
+
+                            RunMagick(rebuildArgs.ToString());
+                            });
+                            // Back on the UI thread after await: update the displayed image.
+                            pictureBox1.ImageLocation = outputPath;
+                            mainForm.LoadImage(source_panel, outputPath);
+                            tmpimgpath = outputPath;
+                            editimgpath = outputPath;
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(
+                            "Pixelation failed: " + ex.Message,
+                            "ImageMagick",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error);
                     }
                     finally
                     {
+                        HideImageMagickOverlay();
+                        button_pixelate.Enabled = true;
                         try { Directory.Delete(tempDir, true); }
                         catch { /* Temporary-file cleanup should not hide the main result. */ }
                     }
@@ -693,6 +792,32 @@ namespace ImageStitcher
         private static string Quote(string value)
         {
             return "\"" + value.Replace("\"", "\\\"") + "\"";
+        }
+        private static string RunMagickForOutput(string arguments)
+        {
+            using (var process = new Process())
+            {
+                process.StartInfo = new ProcessStartInfo
+                {
+                    FileName = "magick",
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+
+                process.Start();
+
+                string output = process.StandardOutput.ReadToEnd();
+                string error = process.StandardError.ReadToEnd();
+                process.WaitForExit();
+
+                if (process.ExitCode != 0)
+                    throw new InvalidOperationException("ImageMagick failed: " + error);
+
+                return output;
+            }
         }
 
         private static void RunMagick(string arguments)
