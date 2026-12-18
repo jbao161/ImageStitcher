@@ -1,8 +1,12 @@
 ﻿using ImageStitcher.Properties;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace ImageStitcher
@@ -389,7 +393,6 @@ namespace ImageStitcher
                 double proportionalpixlevel = image_area / proportionalPixelRatio+ minPixelLevel;
                 Debug.Print(proportionalpixlevel.ToString());
                 string resize = "4";
-                string pixlevel= "25";
                 string pixpercentage = "2500";
                 double number = proportionalpixlevel;
                 bool success = double.TryParse(textBox_pixelateLevel.Text, out number);
@@ -442,21 +445,91 @@ namespace ImageStitcher
                     $" -geometry +{cropAreaLeft}+{cropAreaTop} ^" +
                     $"-composite \"{tmpgifpath}\"";
 
-                Debug.WriteLine(cropgifcommand);
-                string arg = outputvisibility + cropgifcommand;
-                Process proc = new Process
-                {
-                    StartInfo = new ProcessStartInfo
-                    {
-                        FileName = "cmd.exe",
-                        Arguments = arg,
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    }
-                };
+                tmpgifname = DateTime.Now.ToString("yyyy_MM_dd_HHmmssfff")
+                    + " tmpPix" + ext;
+                tmpgifpath = Path.Combine(mainForm.tmpAppDataPath, tmpgifname);
 
-                proc.Start();
-                proc.WaitForExit();
+                int width = int.Parse(cropAreaWidth);
+                int height = int.Parse(cropAreaHeight);
+                int left = int.Parse(cropAreaLeft);
+                int top = int.Parse(cropAreaTop);
+
+                if (IsAnimatedGif(currentimagepath))
+                {
+                    // This test branch uses 4% of the crop, as in the PowerShell test.
+                    // Change 4% to control pixel size.
+                    string tempDir = Path.Combine(
+                        mainForm.tmpAppDataPath,
+                        Guid.NewGuid().ToString("N"));
+
+                    Directory.CreateDirectory(tempDir);
+
+                    try
+                    {
+                        string framePattern = Path.Combine(tempDir, "frame-%04d.png");
+
+                        RunMagick(
+                            Quote(currentimagepath) + " -coalesce " + Quote(framePattern));
+
+                        string[] frames = Directory.GetFiles(tempDir, "frame-*.png")
+                                                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                                                    .ToArray();
+
+                        if (frames.Length == 0)
+                            throw new InvalidOperationException("ImageMagick did not extract any GIF frames.");
+
+                        var processedFrames = new List<string>();
+
+                        foreach (string frame in frames)
+                        {
+                            string outputFrame = Path.Combine(
+                                tempDir,
+                                "pixelated-" + Path.GetFileName(frame));
+
+                            string args =
+                                Quote(frame) +
+                                " ( " + Quote(frame) +
+                                " -crop " + width + "x" + height + "+" + left + "+" + top +
+                                " +repage -filter point -resize 4%" +
+                                " -filter point -resize " + width + "x" + height + "!" +
+                                " ) -geometry +" + left + "+" + top +
+                                " -compose over -composite " + Quote(outputFrame);
+
+                            RunMagick(args);
+                            processedFrames.Add(outputFrame);
+                        }
+
+                        // Rebuild at 100 ms per frame, as in the test script.
+                        RunMagick(
+                            "-delay 10 " +
+                            string.Join(" ", processedFrames.Select(Quote)) +
+                            " -loop 0 " + Quote(tmpgifpath));
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(tempDir, true); }
+                        catch { /* Temporary-file cleanup should not hide the main result. */ }
+                    }
+                }
+                else
+                {
+                    // Keep your existing still-image pixelation command here.
+                    // Use tmpgifpath as its output path.
+                    cropgifcommand =
+                        "magick " + Quote(currentimagepath) +
+                        " ( +clone -scale " + resize + "% -scale " + pixpercentage + "%" +
+                        " -crop " + width + "x" + height + "+" + left + "+" + top +
+                        " +repage ) -geometry +" + left + "+" + top +
+                        " -composite " + Quote(tmpgifpath);
+
+                    RunMagick(cropgifcommand.Substring("magick ".Length));
+                }
+
+                pictureBox1.ImageLocation = tmpgifpath;
+                mainForm.LoadImage(source_panel, tmpgifpath);
+                tmpimgpath = tmpgifpath;
+                editimgpath = tmpgifpath;
+
 
                 pictureBox1.ImageLocation = tmpgifpath;
                 mainForm.LoadImage(source_panel, tmpgifpath);
@@ -597,6 +670,52 @@ namespace ImageStitcher
                 }
                 DarkTitleBarClass.UseImmersiveDarkMode(Handle, false);
                 this.BackColor = SystemColors.Control;
+            }
+        }
+        private static bool IsAnimatedGif(string path)
+        {
+            if (!string.Equals(Path.GetExtension(path), ".gif",
+                               StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            using (Image image = Image.FromFile(path))
+            {
+                Guid timeDimension = FrameDimension.Time.Guid;
+
+                bool hasTimeDimension = image.FrameDimensionsList
+                                             .Contains(timeDimension);
+
+                return hasTimeDimension &&
+                       image.GetFrameCount(FrameDimension.Time) > 1;
+            }
+        }
+
+        private static string Quote(string value)
+        {
+            return "\"" + value.Replace("\"", "\\\"") + "\"";
+        }
+
+        private static void RunMagick(string arguments)
+        {
+            using (var process = new Process())
+            {
+                process.StartInfo = new ProcessStartInfo
+                {
+                    FileName = "magick",
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true
+                };
+
+                process.Start();
+
+                string error = process.StandardError.ReadToEnd();
+                process.WaitForExit();
+
+                if (process.ExitCode != 0)
+                    throw new InvalidOperationException(
+                        "ImageMagick failed: " + error);
             }
         }
     }

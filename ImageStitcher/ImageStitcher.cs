@@ -17,11 +17,11 @@ using System.Windows.Forms;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Path = System.IO.Path;
+using ImageMagick;
+using Orientation = System.Windows.Forms.Orientation;
 
 namespace ImageStitcher
 {
-
- 
     public partial class MainWindow : Form
     {
         private static DateTime lastEventTime;
@@ -1715,6 +1715,8 @@ namespace ImageStitcher
             {
                 ofilepath = imageFilesRightPanel[imageIndexRightPanel];
             }
+
+            if (IsAnimatedGifOrWebP(ofilepath)) return;
             string fileExt = System.IO.Path.GetExtension(ofilepath);
             string tmpfilename = DateTime.Now.ToString("yyyy_MM_dd_HHmmssfff") + " tmp" + fileExt;
             string tmpImage = tmpAppDataPath + tmpfilename;
@@ -1781,7 +1783,7 @@ namespace ImageStitcher
                     return false;
 
                 string ext = Path.GetExtension(filePath).ToLower();
-                return ext == ".jpg" || ext == ".jpeg" || ext == ".png";
+                return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif" || ext == ".webp";
             }
 
             private void SetUpConversionAndRetry(string filePath)
@@ -2396,7 +2398,6 @@ namespace ImageStitcher
                     {
                         try
                         {
-
                             string blurlevel = "15";
                             int number;
                             bool success = int.TryParse(textBox_blurLevel.Text, out number);
@@ -3345,6 +3346,27 @@ namespace ImageStitcher
         private void checkBox_fastMove_CheckedChanged(object sender, EventArgs e)
         {
             Settings.Default.fastMove = checkBox_fastMove.Checked;
+        }
+
+        private static bool IsAnimatedGifOrWebP(string path)
+        {
+            try
+            {
+                using (var frames = new MagickImageCollection(path))
+                {
+                    if (frames.Count <= 1)
+                        return false;
+
+                    var format = frames[0].Format;
+
+                    return format == MagickFormat.Gif
+                        || format == MagickFormat.WebP;
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
     } // end MainWindow : Form
 }
